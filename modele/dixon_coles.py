@@ -67,6 +67,58 @@ def defauts_cible(cible: str) -> dict[str, float]:
     return {"xi": XI_DEFAUT, "w": POIDS_XG_DEFAUT, "regularisation": REGULARISATION_DEFAUT}
 
 
+# En dessous de cette part de matchs dont la cible vient des cotes, la cible
+# "marche" n'est plus qu'une cible "buts" deguisee : elle doit en prendre les
+# reglages. Les reglages "marche" (oubli rapide, quasi aucun retrecissement)
+# sur des scores bruts rendent le modele sur-confiant. Walk-forward 3 saisons,
+# log-loss 1N2, reglages marche -> reglages buts, championnats sans cotes :
+# AUS 1.1246 -> 1.1054, COL 1.0195 -> 1.0138, JPN 1.0669 -> 1.0547,
+# ECU 1.0607 -> 1.0493, CRC 1.0428 -> 1.0224 (F1, avec cotes : inchange).
+PART_MIN_COTES_MARCHE = 0.5
+_COLONNES_COTES_MARCHE = ("cote_1", "cote_N", "cote_2", "cote_plus25", "cote_moins25")
+
+
+def _colonne(matchs: pd.DataFrame, nom: str) -> np.ndarray:
+    if nom not in matchs.columns:
+        return np.full(len(matchs), np.nan)
+    return pd.to_numeric(matchs[nom], errors="coerce").to_numpy(dtype=float)
+
+
+def _cotes_cible_marche(matchs: pd.DataFrame) -> list[np.ndarray]:
+    """Les cinq cotes de la cible "marche", match par match.
+
+    Cloture quand elle est plus informee, sinon ouverture. Les deux ne se
+    melangent jamais a l'interieur d'un match : un 1N2 de cloture avec un
+    plus/moins d'ouverture donnerait une cible incoherente. La cloture est
+    donc retenue si son 1N2 est complet, et son plus/moins aussi des que
+    l'ouverture en a un. Sans plus/moins nulle part, le 1N2 seul sert
+    (marche_implicite.buts_implicites).
+    """
+    ouverture = [_colonne(matchs, c) for c in _COLONNES_COTES_MARCHE]
+    cloture = [_colonne(matchs, f"{c}_cloture") for c in _COLONNES_COTES_MARCHE]
+    present = [np.isfinite(c) & (c > 1.0) for c in ouverture]
+    present_cl = [np.isfinite(c) & (c > 1.0) for c in cloture]
+    ou_ouverture = present[3] & present[4]
+    ou_cloture = present_cl[3] & present_cl[4]
+    prendre = np.all(present_cl[:3], axis=0) & (ou_cloture | ~ou_ouverture)
+    return [np.where(prendre, cl, op) for cl, op in zip(cloture, ouverture)]
+
+
+def part_cotes_marche(matchs: pd.DataFrame) -> float:
+    """Part des matchs dont la cible "marche" vient des cotes (1N2 au minimum)."""
+    if matchs.empty:
+        return 0.0
+    cotes = _cotes_cible_marche(matchs)[:3]
+    return float(np.mean(np.all([np.isfinite(c) & (c > 1.0) for c in cotes], axis=0)))
+
+
+def cible_effective(matchs: pd.DataFrame, cible: Cible) -> Cible:
+    """La cible reellement apprise : "marche" sans assez de cotes devient "buts"."""
+    if cible == "marche" and part_cotes_marche(matchs) < PART_MIN_COTES_MARCHE:
+        return "buts"
+    return cible
+
+
 # --------------------------------------------------------------------------
 # Structure du modele entraine
 # --------------------------------------------------------------------------
@@ -307,23 +359,10 @@ def cible_entrainement(matchs: pd.DataFrame, cible: Cible, poids_xg: float) -> t
         from modele.marche_implicite import buts_implicites  # import tardif : scipy.spatial
 
         colonnes = ("cote_1", "cote_N", "cote_2", "cote_plus25", "cote_moins25")
-        if not set(colonnes) <= set(matchs.columns):
+        if not set(colonnes[:3]) <= set(matchs.columns):
             # Source sans cotes (ESPN) : on retombe sur les buts, comme "tirs".
             return buts_dom, buts_ext
-        cotes = [matchs[c].astype(float) for c in colonnes]
-        # Cote de cloture quand elle existe (plus informee), sinon d'ouverture.
-        cotes = [matchs[f"{c}_cloture"].astype(float).fillna(cote)
-                 if f"{c}_cloture" in matchs.columns else cote
-                 for c, cote in zip(colonnes, cotes)]
-        # Cloture et ouverture ne se melangent pas a l'interieur d'un match : un
-        # 1N2 de cloture avec un plus/moins d'ouverture donnerait une cible
-        # incoherente. On ne garde la cloture que si les cinq cotes y sont.
-        if all(f"{c}_cloture" in matchs.columns for c in colonnes):
-            complet = np.all([matchs[f"{c}_cloture"].notna().to_numpy()
-                              for c in colonnes], axis=0)
-            cotes = [np.where(complet, cl, matchs[c].astype(float))
-                     for c, cl in zip(colonnes, cotes)]
-        lam, mu = buts_implicites(*cotes)
+        lam, mu = buts_implicites(*_cotes_cible_marche(matchs))
         # Un match sans cotes exploitables garde ses buts reels.
         lam = np.where(np.isnan(lam), buts_dom, lam)
         mu = np.where(np.isnan(mu), buts_ext, mu)
@@ -423,9 +462,10 @@ def entrainer(
     (AEK presque a egalite avec le Real Madrid). Une equipe absente du
     dictionnaire forme le groupe « hors championnat ».
     """
+    matchs = matchs.dropna(subset=["dom", "ext", "buts_dom", "buts_ext"]).reset_index(drop=True)
+    cible = cible_effective(matchs, cible)
     if regularisation is None:
         regularisation = defauts_cible(cible)["regularisation"]
-    matchs = matchs.dropna(subset=["dom", "ext", "buts_dom", "buts_ext"]).reset_index(drop=True)
     if len(matchs) < 20:
         raise ValueError(
             f"Seulement {len(matchs)} matchs exploitables : c'est trop peu pour estimer "

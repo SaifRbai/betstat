@@ -116,10 +116,11 @@ def predictions_walk_forward(
     `frequence_reentrainement` journees pour rester realiste sans exploser le
     temps de calcul.
     """
+    matchs = matchs.dropna(subset=["date", "dom", "ext", "buts_dom", "buts_ext"])
+    cible = dc.cible_effective(matchs, cible)
     defauts = dc.defauts_cible(cible)
     xi = defauts["xi"] if xi is None else xi
     poids_xg = defauts["w"] if poids_xg is None else poids_xg
-    matchs = matchs.dropna(subset=["date", "dom", "ext", "buts_dom", "buts_ext"])
     matchs = matchs.sort_values("date").reset_index(drop=True)
     if taille_initiale is None:
         taille_initiale = max(120, int(0.35 * len(matchs)))
@@ -202,6 +203,7 @@ def optimiser_hyperparametres(
     Critere : log-loss sur le 1N2, hors echantillon. Le resultat est mis en
     cache par championnat pour ne pas relancer ce balayage a chaque session.
     """
+    cible = dc.cible_effective(matchs, cible)
     if utiliser_cache and championnat:
         cache = charger_hyperparametres(championnat)
         if (cache and cache.get("nb_matchs") == len(matchs) and cache.get("cible") == cible

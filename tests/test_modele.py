@@ -259,11 +259,50 @@ def test_buts_implicites_nan_si_cote_absente_ou_invalide() -> None:
 
 
 def test_cible_marche_sans_cotes_retombe_sur_les_buts() -> None:
+    """Sans cotes, "marche" = "buts", reglages compris (retrecissement des buts)."""
     matchs, *_ = _championnat_simule()
-    par_buts = dc.entrainer(matchs, cible="buts", xi=0.0,
-                            regularisation=dc.REGULARISATION_MARCHE_DEFAUT)
+    par_buts = dc.entrainer(matchs, cible="buts", xi=0.0)
     par_marche = dc.entrainer(matchs, cible="marche", xi=0.0)
+    assert par_marche.cible == "buts"
     assert par_marche.attaque == pytest.approx(par_buts.attaque)
+
+
+def test_cible_effective_selon_la_part_de_cotes() -> None:
+    matchs, *_ = _championnat_simule(nb_tours=1)
+    assert dc.cible_effective(matchs, "marche") == "buts"
+    for col in ("cote_1", "cote_N", "cote_2", "cote_plus25", "cote_moins25"):
+        matchs[col] = 2.0
+    assert dc.cible_effective(matchs, "marche") == "marche"
+    # Le 1N2 seul suffit (championnats sans plus/moins) ; sans 1N2, plus rien.
+    matchs[["cote_plus25", "cote_moins25"]] = np.nan
+    assert dc.cible_effective(matchs, "marche") == "marche"
+    matchs.loc[: int(0.6 * len(matchs)), "cote_1"] = np.nan
+    assert dc.cible_effective(matchs, "marche") == "buts"
+    assert dc.cible_effective(matchs, "xg") == "xg"
+
+
+def test_buts_implicites_par_le_1n2_seul() -> None:
+    """Sans plus/moins, le 1N2 seul retrouve encore les deux intensites."""
+    from modele.marche_implicite import buts_implicites
+
+    for lam, mu in ((1.55, 1.20), (2.40, 0.85), (0.90, 1.70)):
+        c = _cotes_poisson(lam, mu)
+        l, u = buts_implicites([c[0]], [c[1]], [c[2]], [np.nan], [np.nan])
+        assert l[0] == pytest.approx(lam, abs=0.05)
+        assert u[0] == pytest.approx(mu, abs=0.05)
+
+
+def test_cible_marche_cloture_1n2_sans_plus_moins() -> None:
+    """1N2 de cloture complet, aucun plus/moins : la cloture sert de cible."""
+    matchs, *_ = _championnat_simule(nb_tours=1)
+    ouverture, cloture = _cotes_poisson(1.5, 1.0), _cotes_poisson(2.2, 0.8)
+    for i, col in enumerate(("cote_1", "cote_N", "cote_2")):
+        matchs[col] = ouverture[i]
+        matchs[f"{col}_cloture"] = cloture[i]
+    matchs[["cote_plus25", "cote_moins25"]] = np.nan
+    y_dom, y_ext = dc.cible_entrainement(matchs, "marche", 1.0)
+    assert y_dom == pytest.approx(2.2, abs=0.05)
+    assert y_ext == pytest.approx(0.8, abs=0.05)
 
 
 def test_cible_marche_apprend_des_cotes() -> None:
