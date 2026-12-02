@@ -103,8 +103,9 @@ def test_la_couverture_inclut_toujours_le_nul() -> None:
 
 def test_l_esperance_est_calculee_sur_la_probabilite_melangee() -> None:
     """Le point le plus important du module : ne pas parier sur son propre ecart."""
-    marche = {("1N2", "1"): 0.40}
-    p = confiance.prono_1n2(PREDICTION, "Lyon", "Nice", marche, {"1": 2.20})
+    marche = {("1N2", "1"): 0.40, ("1N2", "N"): 0.30, ("1N2", "2"): 0.30}
+    p = confiance.prono_1n2(PREDICTION, "Lyon", "Nice", marche, {"1": 2.20},
+                            a_melange=0.3)
     # Le melange rapproche le modele (55 %) du marche (40 %).
     assert 0.40 < p["p_finale"] < 0.55
     assert p["esperance"] == pytest.approx(p["p_finale"] * 2.20 - 1)
@@ -343,3 +344,29 @@ def test_le_plus_sur_de_tous_absent_sous_reserve() -> None:
     sel = confiance.selection_prudente(pronos, [ANNEXE_CORNERS],
                                        reserves_communes=["peu de donnees"])
     assert sel["le_plus_sur"] is None
+
+
+def test_double_chance_finale_est_la_somme_du_1n2_final() -> None:
+    """Melange du vecteur complet : la double chance reste coherente."""
+    marche = {("1N2", "1"): 0.40, ("1N2", "N"): 0.28, ("1N2", "2"): 0.32}
+    for a in (0.0, 0.3, 0.7, 1.0):
+        f = confiance.probas_finales_1n2(PREDICTION["1N2"], marche, a)
+        assert sum(f.values()) == pytest.approx(1.0)
+        dc = confiance.double_chance_finale(f)
+        assert dc["1N"] == pytest.approx(f["1"] + f["N"])
+        assert dc["12"] == pytest.approx(f["1"] + f["2"])
+        assert dc["N2"] == pytest.approx(f["N"] + f["2"])
+
+
+def test_a_zero_suit_le_marche() -> None:
+    marche = {("1N2", "1"): 0.30, ("1N2", "N"): 0.30, ("1N2", "2"): 0.40}
+    p = confiance.prono_1n2(PREDICTION, "Lyon", "Nice", marche, a_melange=0.0)
+    # Le modele prefere « 1 », le marche « 2 » : avec a=0, c'est le marche.
+    assert p["selection"] == "2"
+    assert p["p_finale"] == pytest.approx(0.40)
+    assert p["couverture"]["p_finale"] == pytest.approx(0.70)
+
+
+def test_poids_par_defaut_sans_calibrage_est_le_marche() -> None:
+    import config
+    assert config.POIDS_MELANGE_DEFAUT == 0.0

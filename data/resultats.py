@@ -65,16 +65,17 @@ _COLONNES_FICHIER_UNIQUE: dict[str, str] = {
 }
 
 # Cotes : on prend la moyenne du marche en priorite (Avg), sinon Bet365, sinon
-# Pinnacle, sinon la meilleure cote disponible. Les colonnes "_max" gardent la
+# Pinnacle. Jamais la meilleure cote (Max) : un maximum sur des dizaines de
+# bookmakers n'est pas le prix du marche et fausse sa probabilite. Les colonnes "_max" gardent la
 # meilleure cote proposee, indispensable pour un backtest realiste. Les cotes de
 # cloture (colonnes en "C") ne servent qu'en dernier recours : ce sont les seules
 # que publient les fichiers "new/" (Bresil).
 _COTES_MOYENNES: dict[str, tuple[str, ...]] = {
-    "cote_1": ("AvgH", "B365H", "PSH", "BWH", "MaxH", "AvgCH", "B365CH", "PSCH", "MaxCH"),
-    "cote_N": ("AvgD", "B365D", "PSD", "BWD", "MaxD", "AvgCD", "B365CD", "PSCD", "MaxCD"),
-    "cote_2": ("AvgA", "B365A", "PSA", "BWA", "MaxA", "AvgCA", "B365CA", "PSCA", "MaxCA"),
-    "cote_plus25": ("Avg>2.5", "B365>2.5", "P>2.5", "Max>2.5"),
-    "cote_moins25": ("Avg<2.5", "B365<2.5", "P<2.5", "Max<2.5"),
+    "cote_1": ("AvgH", "B365H", "PSH", "BWH", "AvgCH", "B365CH", "PSCH"),
+    "cote_N": ("AvgD", "B365D", "PSD", "BWD", "AvgCD", "B365CD", "PSCD"),
+    "cote_2": ("AvgA", "B365A", "PSA", "BWA", "AvgCA", "B365CA", "PSCA"),
+    "cote_plus25": ("Avg>2.5", "B365>2.5", "P>2.5"),
+    "cote_moins25": ("Avg<2.5", "B365<2.5", "P<2.5"),
 }
 _COTES_MAX: dict[str, tuple[str, ...]] = {
     "cote_1_max": ("MaxH", "B365H", "AvgH", "MaxCH", "B365CH", "AvgCH"),

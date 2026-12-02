@@ -42,8 +42,8 @@ _TAILLE = 12
 
 
 @lru_cache(maxsize=1)
-def _grille() -> tuple[np.ndarray, np.ndarray, np.ndarray, cKDTree]:
-    """Valeurs de lambda, indices des couples et arbre de recherche."""
+def _probabilites() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Valeurs de lambda, indices des couples, et P1, P2, Pplus2.5 de chaque couple."""
     valeurs = np.round(np.arange(MINIMUM, MAXIMUM + PAS / 2, PAS), 2)
     buts = np.arange(_TAILLE)
     pmf = poisson.pmf(buts[None, :], valeurs[:, None])            # (g, 12)
@@ -60,7 +60,21 @@ def _grille() -> tuple[np.ndarray, np.ndarray, np.ndarray, cKDTree]:
     p1 = np.einsum("ni,ij,nj->n", a, gagne, b)
     p2 = np.einsum("ni,ij,nj->n", a, perd, b)
     po = np.einsum("ni,ij,nj->n", a, plus, b)
+    return valeurs, i_lam, i_mu, p1, p2, po
+
+
+@lru_cache(maxsize=1)
+def _grille() -> tuple[np.ndarray, np.ndarray, np.ndarray, cKDTree]:
+    """Arbre de recherche dans l'espace (P1, P2, Pplus2.5)."""
+    valeurs, i_lam, i_mu, p1, p2, po = _probabilites()
     return valeurs, i_lam, i_mu, cKDTree(np.c_[p1, p2, po])
+
+
+@lru_cache(maxsize=1)
+def _grille_1n2() -> tuple[np.ndarray, np.ndarray, np.ndarray, cKDTree]:
+    """Arbre de recherche dans l'espace (P1, P2), quand le plus/moins manque."""
+    valeurs, i_lam, i_mu, p1, p2, _ = _probabilites()
+    return valeurs, i_lam, i_mu, cKDTree(np.c_[p1, p2])
 
 
 def _normaliser(*cotes: np.ndarray) -> np.ndarray:
@@ -72,7 +86,12 @@ def buts_implicites(
     cote_1: Sequence[float], cote_n: Sequence[float], cote_2: Sequence[float],
     cote_plus25: Sequence[float], cote_moins25: Sequence[float],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """(lambda_dom, lambda_ext) implicites, NaN quand une cote manque ou est invalide.
+    """(lambda_dom, lambda_ext) implicites, NaN quand une cote 1N2 manque ou est invalide.
+
+    Sans plus/moins 2.5 valide, on inverse le 1N2 seul (P1, P2) : c'est le cas
+    de tous les championnats « hors Europe » de football-data (Japon, Bresil,
+    Norvege...). Le total de buts y est moins bien cerne, mais l'ecart de
+    niveau entre les deux equipes est celui du marche.
 
     De-vig multiplicatif : sur ces marches a 2 ou 3 issues, l'ecart avec Shin
     est de l'ordre du centieme de but, sans effet mesurable sur le modele.
@@ -80,7 +99,10 @@ def buts_implicites(
     colonnes = [np.asarray(c, dtype=float)
                 for c in (cote_1, cote_n, cote_2, cote_plus25, cote_moins25)]
     with np.errstate(divide="ignore", invalid="ignore"):
-        valides = np.all([np.isfinite(c) & (c > 1.0) for c in colonnes], axis=0)
+        bonnes = [np.isfinite(c) & (c > 1.0) for c in colonnes]
+        avec_1n2 = np.all(bonnes[:3], axis=0)
+        valides = avec_1n2 & np.all(bonnes[3:], axis=0)
+        seul_1n2 = avec_1n2 & ~valides
         trois = _normaliser(*colonnes[:3])
         deux = _normaliser(*colonnes[3:])
     lam = np.full(len(colonnes[0]), np.nan)
@@ -91,4 +113,9 @@ def buts_implicites(
         _, plus_proche = arbre.query(cibles)
         lam[valides] = valeurs[i_lam[plus_proche]]
         mu[valides] = valeurs[i_mu[plus_proche]]
+    if seul_1n2.any():
+        valeurs, i_lam, i_mu, arbre = _grille_1n2()
+        _, plus_proche = arbre.query(np.c_[trois[seul_1n2, 0], trois[seul_1n2, 2]])
+        lam[seul_1n2] = valeurs[i_lam[plus_proche]]
+        mu[seul_1n2] = valeurs[i_mu[plus_proche]]
     return lam, mu

@@ -88,6 +88,9 @@ def entrainer_modele(matchs: pd.DataFrame, source: str, championnat: str,
                      xi: float | None = None) -> dc.ModeleDixonColes:
     cible = {"buts": "buts", "xg": "xg", "melange": "melange", "tirs": "tirs",
              "marche": "marche"}[source]
+    # Sans cotes historiques (ESPN...), "marche" apprend en fait les scores :
+    # on en prend les reglages, sinon le modele est sur-confiant.
+    cible = dc.cible_effective(matchs, cible)
     parametres = calibration.charger_hyperparametres(championnat) or {}
     if parametres.get("cible") not in (None, cible):
         if "marche" in (cible, parametres.get("cible")):

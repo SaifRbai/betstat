@@ -132,6 +132,32 @@ lignes n'ont servi a aucun reglage (validation independante) :
 Gain sur 9 championnats sur 10 (jusqu'a -0.015), neutre en Premier League.
 Le marche reste devant partout.
 
+**Championnats sans cotes completes.** Deux corrections (`dc.cible_effective`,
+`marche_implicite.buts_implicites`) :
+
+1. Sans plus/moins 2.5 (Japon, Bresil, Argentine, MLS, Scandinavie, Pologne...
+   : 16 championnats football-data), le **1N2 seul** est inverse en
+   `(lambda, mu)`. Avant, ces matchs gardaient leurs buts reels.
+2. Si moins de la moitie des matchs ont un 1N2 (sources ESPN), la cible
+   "marche" n'est plus qu'une cible "buts" : elle en prend les reglages
+   (`xi = 0.0018`, `r = 3`). Avant, elle gardait `xi = 0.006, r = 0.1`, ce
+   qui rendait le modele sur-confiant sur des scores bruts.
+
+Log-loss 1N2 walk-forward, 3 saisons, avant -> apres. JPN, NOR, MEX, DNK, AUS,
+COL, ECU et CRC ont servi au choix ; ces sept-la, non :
+
+| championnat | avant | apres | 1N2 correct |
+|---|---|---|---|
+| Argentine (ARG) | 1.0757 | **1.0635** | 42.7 -> 43.2 % |
+| MLS (USA) | 1.0563 | **1.0452** | 48.6 -> 48.1 % |
+| Suede (SWE) | 1.0406 | **1.0203** | 49.7 -> 49.2 % |
+| Pologne (POL) | 1.0905 | **1.0559** | 43.6 -> 45.7 % |
+| Bresil (BRA) | 1.0154 | **0.9935** | 51.5 -> 54.1 % |
+| Autriche (AUT) | 1.0671 | **1.0503** | 44.1 -> 46.2 % |
+| Perou (PER, ESPN) | 1.0188 | **0.9921** | 53.7 -> 52.5 % |
+
+Championnats a cotes completes (F1, E0) : strictement inchanges.
+
 Pistes essayees et rejetees sur le meme protocole : un niveau commun appris
 pour les promus (gain nul en moyenne, perte en Ligue 1), une decote
 supplementaire des saisons precedentes (perte partout), l'ajout de la

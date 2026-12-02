@@ -61,6 +61,8 @@
     display: flex; align-items: center; gap: 18px; flex-wrap: wrap;
   }
   .onglets { display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+  .titre-paris-jour { margin: 4px 0 10px; font-size: 1.1rem; }
+  .titre-categorie { margin: 0 0 6px; font-size: .85rem; font-weight: 600; opacity: .8; }
   .onglet {
     background: none; border: 1px solid transparent; border-radius: 7px;
     padding: 6px 11px; color: var(--doux); font-size: 14px; font-weight: 550;
@@ -2715,6 +2717,30 @@ function carteSure(p, index, enCours) {
     </div>`;
 }
 
+// Les trois paris les plus probables du jour : 1N2, double chance, melange.
+// « Le plus probable » n'est jamais « sur » : la carte porte le taux mesure.
+const CATEGORIES_DU_JOUR = [
+  ["1n2", "Resultat sec (1, N ou 2)"],
+  ["double_chance", "Double chance (1N, 12 ou N2)"],
+  ["melange", "Melange (tous marches)"],
+];
+
+function blocParisDuJour(paris, enCours) {
+  if (!paris) return "";                       // serveur anterieur a cette version
+  const cartes = CATEGORIES_DU_JOUR.map(([cle, titre], i) => {
+    const p = paris[cle];
+    return `<div><h3 class="titre-categorie">${titre}</h3>${p
+      ? carteSure(p, i, enCours)
+      : '<div class="note">Aucun pari de cette categorie ne remplit les conditions aujourd\'hui.</div>'}</div>`;
+  }).join("");
+  return `
+    <h2 class="titre-paris-jour">Paris du jour</h2>
+    <div class="jambes-grille">${cartes}</div>
+    <div class="note">Les plus probables du jour, pas des paris surs : aucun ne
+      l'est. Le <strong>taux mesure</strong> dit combien de pronos comparables sont
+      reellement passes sur les saisons passees. Ne mise que ce que tu peux perdre.</div>`;
+}
+
 async function afficherPronosSurs() {
   const section = $("section-surs");
   const bloc = $("surs-panneau");
@@ -2747,6 +2773,7 @@ async function afficherPronosSurs() {
            mesure rien : c'est le taux mesure qui compte.</div>` : "";
     const rates = f.ligues.filter((l) => l.erreur);
     bloc.innerHTML = `
+      ${blocParisDuJour(f.paris_du_jour, enCours)}
       ${bilan}
       ${enCours ? `<div class="note squelette">Taux mesures en cours de calcul pour
         ${f.mesures_en_cours.join(", ")} — mise a jour automatique.</div>` : ""}

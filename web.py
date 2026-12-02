@@ -1627,6 +1627,84 @@ def _choix_sans_cotes(code: str, match: dict) -> dict | None:
     return confiance_module.choix_le_plus_sur(p, match["dom"], match["ext"], {}, equitables)
 
 
+def _ligne_pari(code: str, match: dict, marche: str, selection: str, libelle: str,
+                probabilite: float, cote: float, p_modele: float | None,
+                p_marche: float | None, reserves: list[str],
+                tables: dict, toutes: list[dict]) -> dict:
+    """Une carte de pari, au meme format que les pronos surs."""
+    resultat = match.get("resultat")
+    return {
+        "ligue": code, "nom_ligue": config.nom_championnat(code),
+        "date": match["date"], "dom": match["dom"], "ext": match["ext"],
+        "statut": match.get("statut"), "resultat": resultat,
+        "direct": match.get("direct"),
+        "libelle": libelle, "marche": marche, "selection": selection,
+        "probabilite": probabilite, "p_modele": p_modele, "p_marche": p_marche,
+        "cote": round(float(cote), 2), "cote_reelle": True,
+        "echoue_1_fois_sur": 1.0 / max(1.0 - probabilite, 1e-9),
+        "sans_reserve": not reserves, "reserves": reserves,
+        "mesure": reussite_module.taux(marche, probabilite, tables.get(code), toutes),
+        "verdict": (verdict_module.verifier(marche, selection, resultat)
+                    if resultat else None),
+    }
+
+
+def _paris_du_jour(candidats: list[tuple[str, dict]], pronos: list[dict],
+                   tables: dict, toutes: list[dict]) -> dict:
+    """Les trois paris les plus probables du jour, un par categorie et par match.
+
+      - `1n2`           : l'issue seche (1, N ou 2) la plus probable du jour ;
+      - `double_chance` : la double chance (1N, 12, N2) la plus probable ;
+      - `melange`       : le prono le plus probable tous marches confondus
+                          (1N2, double chance, plus/moins 2.5), sur un autre match.
+
+    Probabilite finale (melange modele/marche, voir paris/confiance.py), cote
+    reelle d'au moins COTE_MINIMALE_SURE, aucune reserve sur le match. Le plus
+    probable n'est pas sur : le taux mesure dit combien de pronos comparables
+    sont reellement passes.
+    """
+    minimum = confiance_module.COTE_MINIMALE_SURE
+    meilleur_1n2 = meilleur_dc = None
+    for code, match in candidats:
+        prono = match.get("prono_1n2") or {}
+        finales = prono.get("probas_finales")
+        if not finales or prono.get("reserves"):
+            continue
+        cotes = match.get("meilleures_cotes") or {}
+        cote = prono.get("meilleure_cote")
+        if cote and cote >= minimum and (
+                meilleur_1n2 is None or prono["p_finale"] > meilleur_1n2["probabilite"]):
+            meilleur_1n2 = _ligne_pari(
+                code, match, "1N2", prono["selection"], prono["libelle"],
+                prono["p_finale"], cote, prono.get("p_modele"), prono.get("p_marche"),
+                [], tables, toutes)
+        for sel, p in (prono.get("double_chance_finale") or {}).items():
+            a, b = confiance_module._DOUBLES_CHANCES[sel]
+            ca, cb = cotes.get(a), cotes.get(b)
+            if not (ca and cb):
+                continue
+            cote_dc = 1.0 / (1.0 / ca + 1.0 / cb)
+            if cote_dc < minimum:
+                continue
+            if meilleur_dc is None or p > meilleur_dc["probabilite"]:
+                meilleur_dc = _ligne_pari(
+                    code, match, "double chance", sel,
+                    confiance_module._LIBELLES_DC[sel].format(dom=match["dom"],
+                                                              ext=match["ext"]),
+                    p, cote_dc, None, None, [], tables, toutes)
+
+    # Un autre match que les deux premiers, cote par les bookmakers de
+    # preference ; a defaut, une ligue sans bookmaker (cote equitable du
+    # modele, que la carte signale) ; a defaut, le meilleur prono du jour.
+    deja = {(p["dom"], p["ext"]) for p in (meilleur_1n2, meilleur_dc) if p}
+    propres = [p for p in pronos if p.get("sans_reserve")]
+    melange = next((dict(p) for regle in (
+        lambda p: p.get("cote_reelle") and (p["dom"], p["ext"]) not in deja,
+        lambda p: (p["dom"], p["ext"]) not in deja,
+        lambda p: True) for p in propres if regle(p)), None)
+    return {"1n2": meilleur_1n2, "double_chance": meilleur_dc, "melange": melange}
+
+
 def pronos_surs(jour: str | None = None, attendre: bool = False) -> dict:
     """Pour chaque match d'une journee : le prono le plus sur et son taux de reussite.
 
@@ -1656,6 +1734,7 @@ def pronos_surs(jour: str | None = None, attendre: bool = False) -> dict:
     toutes = [t for t in tables.values() if t]
 
     lignes: list[dict] = []
+    candidats_jour: list[tuple[str, dict]] = []
     sans_choix = 0
     ligues: list[dict] = []
     for code in codes:
@@ -1668,6 +1747,8 @@ def pronos_surs(jour: str | None = None, attendre: bool = False) -> dict:
         ligues.append({"code": code, "nom": config.nom_championnat(code), "erreur": None})
         sans_cotes = config.sans_cotes(code)
         for match in matchs:
+            if not sans_cotes:
+                candidats_jour.append((code, match))
             try:
                 sur = _choix_sans_cotes(code, match) if sans_cotes else match.get("choix_sur")
             except Exception as erreur:
@@ -1704,6 +1785,7 @@ def pronos_surs(jour: str | None = None, attendre: bool = False) -> dict:
     verdicts = [l["verdict"] for l in lignes if l["verdict"]]
     return {
         "jour": jour,
+        "paris_du_jour": _paris_du_jour(candidats_jour, lignes, tables, toutes),
         "pronos": lignes,
         "sans_choix": sans_choix,
         "ligues": ligues,
