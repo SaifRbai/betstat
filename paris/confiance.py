@@ -198,14 +198,16 @@ def prono_1n2(prediction: dict, dom: str, ext: str,
     p_marche = p_marche or {}
     cotes = meilleures_cotes or {}
 
-    selection = max(("1", "N", "2"), key=lambda s: issues.get(s, 0.0))
+    # L'issue retenue est la plus probable selon la probabilite FINALE : c'est
+    # elle qui est calibree. Le modele seul se trompe plus souvent que le
+    # marche (log-loss mesuree, voir outils/evaluer_ligues.py).
+    finales = probas_finales_1n2(issues, p_marche, a_melange)
+    if finales is None:
+        return None
+    selection = max(("1", "N", "2"), key=lambda s: finales[s])
     p_modele = float(issues[selection])
     p_du_marche = p_marche.get(("1N2", selection))
-    p_finale = p_modele
-    if p_du_marche is not None:
-        p_finale = float(calibration.melange_geometrique(
-            np.array([p_modele, 1 - p_modele]),
-            np.array([p_du_marche, 1 - p_du_marche]), a_melange)[0])
+    p_finale = finales[selection]
 
     ligne = prono("1N2", selection, _LIBELLES_1N2[selection].format(dom=dom, ext=ext),
                   p_modele, p_du_marche, reserves_communes)
@@ -217,17 +219,19 @@ def prono_1n2(prediction: dict, dom: str, ext: str,
     # probabilite et ecrase la cote. Les deux chiffres vont ensemble.
     dc = prediction.get("double_chance", {})
     couverture = None
-    candidats = [c for c in _COUVERTURES[selection] if c in dc]
+    dc_finale = double_chance_finale(finales)
+    candidats = list(_COUVERTURES[selection])
     if candidats:
-        cle = max(candidats, key=lambda c: dc[c])
-        p_dc = float(dc[cle])
+        cle = max(candidats, key=lambda c: dc_finale[c])
+        p_dc = dc_finale[cle]
         couverture = {
             "selection": cle,
             "libelle": _LIBELLES_DC[cle].format(dom=dom, ext=ext),
-            "p_modele": p_dc,
+            "p_modele": float(dc.get(cle, p_dc)),
+            "p_finale": p_dc,
             "cote_equitable": 1.0 / p_dc if p_dc > 0 else None,
-            "gagne_en_probabilite": p_dc - p_modele,
-            "perd_en_cote": ligne.cote_equitable - (1.0 / p_dc if p_dc > 0 else 0.0),
+            "gagne_en_probabilite": p_dc - p_finale,
+            "perd_en_cote": 1.0 / p_finale - (1.0 / p_dc if p_dc > 0 else 0.0),
         }
 
     return {
@@ -264,10 +268,40 @@ _DOUBLES_CHANCES = {"1N": ("1", "N"), "N2": ("N", "2"), "12": ("1", "2")}
 
 
 def _melange(p_modele: float, p_marche: float | None, a: float) -> float:
+    """Melange d'un marche BINAIRE (plus/moins, btts...). Jamais pour le 1N2."""
     if p_marche is None:
         return p_modele
     return float(calibration.melange_geometrique(
         np.array([p_modele, 1 - p_modele]), np.array([p_marche, 1 - p_marche]), a)[0])
+
+
+def probas_finales_1n2(issues_modele: dict | None,
+                       p_marche: dict[tuple[str, str], float] | None,
+                       a: float) -> dict[str, float] | None:
+    """Le 1N2 final : melange du vecteur COMPLET (1, N, 2), puis renormalise.
+
+    Melanger chaque issue a part, comme une paire oui/non, donnait trois
+    probabilites qui ne sommaient pas a 1 — et une double chance qui n'etait
+    plus la somme de ses deux issues. Ici, une seule source de verite : la
+    double chance se deduit toujours par somme de ce vecteur.
+    """
+    if not issues_modele or any(issues_modele.get(s) is None for s in ("1", "N", "2")):
+        return None
+    modele = np.array([float(issues_modele[s]) for s in ("1", "N", "2")])
+    modele = modele / modele.sum()
+    p_marche = p_marche or {}
+    marche = [p_marche.get(("1N2", s)) for s in ("1", "N", "2")]
+    if any(m is None for m in marche):
+        finale = modele
+    else:
+        marche = np.array(marche, dtype=float)
+        finale = calibration.melange_geometrique(modele, marche / marche.sum(), a)
+    return {s: float(v) for s, v in zip(("1", "N", "2"), finale)}
+
+
+def double_chance_finale(finales: dict[str, float]) -> dict[str, float]:
+    """Double chance = somme exacte des deux issues du 1N2 final."""
+    return {dc: finales[a] + finales[b] for dc, (a, b) in _DOUBLES_CHANCES.items()}
 
 
 def choix_risque(prediction: dict, dom: str, ext: str,
@@ -292,12 +326,16 @@ def choix_risque(prediction: dict, dom: str, ext: str,
 
     candidats: list[dict] = []
 
-    def ajouter(marche, selection, libelle, p_mod, p_mar, cote):
+    finales = probas_finales_1n2(issues, p_marche, a_melange)
+    dc_finale = double_chance_finale(finales) if finales else {}
+
+    def ajouter(marche, selection, libelle, p_mod, p_mar, cote, p_fin=None):
         if not p_mod or p_mod <= 0:
             return
         p_mod = float(p_mod)
         reelle = bool(cote)
-        p_fin = _melange(p_mod, p_mar, a_melange)
+        if p_fin is None:
+            p_fin = _melange(p_mod, p_mar, a_melange)
         prix = float(cote) if reelle else 1.0 / p_fin
         if prix < COTE_MINIMALE_SURE:
             return
@@ -313,7 +351,8 @@ def choix_risque(prediction: dict, dom: str, ext: str,
 
     for sel in ("1", "N", "2"):
         ajouter("1N2", sel, _LIBELLES_1N2[sel].format(dom=dom, ext=ext),
-                issues.get(sel), p_marche.get(("1N2", sel)), cotes.get(sel))
+                issues.get(sel), p_marche.get(("1N2", sel)), cotes.get(sel),
+                finales.get(sel) if finales else None)
     for sel, libelle in (("plus", "Plus de 2.5 buts"), ("moins", "Moins de 2.5 buts")):
         ajouter("totaux 2.5", sel, libelle, totaux.get(f"{sel}_2.5"),
                 p_marche.get(("plus_moins_2.5", sel)), cotes.get(sel))
@@ -322,7 +361,8 @@ def choix_risque(prediction: dict, dom: str, ext: str,
         pa, pb = p_marche.get(("1N2", a)), p_marche.get(("1N2", b))
         ajouter("double chance", sel, _LIBELLES_DC[sel].format(dom=dom, ext=ext),
                 doubles.get(sel), None if pa is None or pb is None else pa + pb,
-                1.0 / (1.0 / ca + 1.0 / cb) if ca and cb else None)
+                1.0 / (1.0 / ca + 1.0 / cb) if ca and cb else None,
+                dc_finale.get(sel))
 
     if not candidats:
         return None
@@ -363,7 +403,10 @@ def choix_le_plus_sur(prediction: dict, dom: str, ext: str,
 
     candidats: list[dict] = []
 
-    def ajouter(marche, selection, libelle, p_mod, p_mar, cote, comment):
+    finales = probas_finales_1n2(issues, p_marche, a_melange)
+    dc_finale = double_chance_finale(finales) if finales else {}
+
+    def ajouter(marche, selection, libelle, p_mod, p_mar, cote, comment, p_fin=None):
         if p_mod is None or not cote:
             return
         p_mod = float(p_mod)
@@ -371,7 +414,8 @@ def choix_le_plus_sur(prediction: dict, dom: str, ext: str,
             return
         if cote < COTE_MINIMALE_SURE:
             return
-        p_fin = _melange(p_mod, p_mar, a_melange)
+        if p_fin is None:
+            p_fin = _melange(p_mod, p_mar, a_melange)
         candidats.append({
             "marche": marche, "selection": selection, "libelle": libelle,
             "p_modele": p_mod, "p_marche": p_mar, "p_finale": p_fin,
@@ -383,7 +427,8 @@ def choix_le_plus_sur(prediction: dict, dom: str, ext: str,
     for sel in ("1", "N", "2"):
         ajouter("1N2", sel, _LIBELLES_1N2[sel].format(dom=dom, ext=ext),
                 issues.get(sel), p_marche.get(("1N2", sel)), cotes.get(sel),
-                "chez le bookmaker qui offre la meilleure cote")
+                "chez le bookmaker qui offre la meilleure cote",
+                finales.get(sel) if finales else None)
     for sel, libelle in (("plus", "Plus de 2.5 buts"), ("moins", "Moins de 2.5 buts")):
         ajouter("totaux 2.5", sel, libelle, totaux.get(f"{sel}_2.5"),
                 p_marche.get(("plus_moins_2.5", sel)), cotes.get(sel),
@@ -398,7 +443,8 @@ def choix_le_plus_sur(prediction: dict, dom: str, ext: str,
         ajouter("double chance", sel, _LIBELLES_DC[sel].format(dom=dom, ext=ext),
                 doubles.get(sel), None if pa is None or pb is None else pa + pb, cote,
                 f"double chance du bookmaker, ou mise repartie {part_a:.0%} sur "
-                f"« {a} » (cote {ca:.2f}) et {1 - part_a:.0%} sur « {b} » (cote {cb:.2f})")
+                f"« {a} » (cote {ca:.2f}) et {1 - part_a:.0%} sur « {b} » (cote {cb:.2f})",
+                dc_finale.get(sel))
 
     if not candidats:
         return {"choix": None, "alternatives": [], "sur": False, "reserves": reserves,
@@ -580,6 +626,14 @@ def selection_prudente(pronos: list[Prono], pronos_annexes: list[dict] | None = 
                 "explication": "reserve sur le match : " + " ; ".join(reserves_communes)}
 
     candidats: list[dict] = []
+    modele_1n2 = {p.selection: p.p_modele for p in pronos if p.marche == "1N2"}
+    finales = probas_finales_1n2(modele_1n2, p_marche, a_melange)
+    marche_1n2_complet = all(p_marche.get(("1N2", s)) is not None for s in ("1", "N", "2"))
+    finales_resultat: dict[tuple[str, str], float] = {}
+    if finales and marche_1n2_complet:
+        finales_resultat = {("1N2", s): v for s, v in finales.items()}
+        finales_resultat.update({("double chance", s): v
+                                 for s, v in double_chance_finale(finales).items()})
 
     def ajouter(famille, marche, selection, libelle, p_mod, p_mar, p_pru, verifie, note):
         if p_pru < SEUIL_PRUDENT:
@@ -604,7 +658,9 @@ def selection_prudente(pronos: list[Prono], pronos_annexes: list[dict] | None = 
         if p_mar is not None:
             if abs(p.p_modele - p_mar) > config.SEUIL_DIVERGENCE_ALERTE:
                 continue
-            p_pru = _melange(p.p_modele, p_mar, a_melange)
+            p_pru = finales_resultat.get((p.marche, p.selection))
+            if p_pru is None:
+                p_pru = _melange(p.p_modele, p_mar, a_melange)
             note = "modele et marche d'accord"
         else:
             p_pru = _retrait(p.p_modele, RETRAIT_SANS_MARCHE)
