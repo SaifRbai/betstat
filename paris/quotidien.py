@@ -173,16 +173,25 @@ def _double_chance(consensus_1n2: pd.DataFrame, cotes: pd.DataFrame) -> pd.DataF
     for (date, dom, ext), groupe in consensus_1n2.groupby(["date", "dom", "ext"],
                                                           dropna=False):
         p = dict(zip(groupe["selection"], groupe["p_marche"]))
+        # La probabilite vient du 1N2 : c'est donc le nombre de bookmakers du
+        # 1N2 qui mesure sa fiabilite. Celui du marche double chance (souvent
+        # 1 ou 2 seulement) ecartait a tort des doubles chances solides.
+        nb_1n2 = (int(groupe["nb_bookmakers"].min())
+                  if "nb_bookmakers" in groupe and groupe["nb_bookmakers"].notna().all()
+                  else 0)
         for selection, composants in _COMPOSITION_DC.items():
             if not all(c in p for c in composants):
                 continue
             lignes.append({"date": date, "dom": dom, "ext": ext,
                            "marche": "double_chance", "selection": selection,
-                           "p_marche": float(sum(p[c] for c in composants))})
+                           "p_marche": float(sum(p[c] for c in composants)),
+                           "nb_bookmakers_1n2": nb_1n2})
     if not lignes:
         return pd.DataFrame()
-    return pd.DataFrame(lignes).merge(
+    fusion = pd.DataFrame(lignes).merge(
         meilleures, on=["date", "dom", "ext", "selection"], how="inner")
+    fusion["nb_bookmakers"] = fusion[["nb_bookmakers", "nb_bookmakers_1n2"]].max(axis=1)
+    return fusion.drop(columns=["nb_bookmakers_1n2"])
 
 
 _LIBELLES_MARCHE = {
