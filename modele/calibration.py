@@ -497,6 +497,8 @@ def calibrer_poids_melange(
     source, et dit clairement si le melange ne bat pas le marche seul.
     """
     utilisables = predictions.dropna(subset=["cote_1", "cote_N", "cote_2"]).copy()
+    if "date" in utilisables:
+        utilisables = utilisables.sort_values("date", kind="stable")
     if utilisables.empty:
         raise ValueError(
             "Aucune cote historique disponible dans ces predictions : "
@@ -510,16 +512,27 @@ def calibrer_poids_melange(
     ])
     issues = utilisables["issue"].tolist()
 
-    perte_modele = log_loss(p_modele, issues)
-    perte_marche = log_loss(p_marche, issues)
-
+    # `a` est CHOISI sur la premiere moitie chronologique et JUGE sur la
+    # seconde. Choisir et juger sur les memes matchs flattait le melange :
+    # des a de 0.1 a 0.4 « gagnaient » de moins de 0.001, soit du bruit.
+    issues = np.asarray(issues)
+    moitie = len(issues) // 2
+    choix, juge = slice(0, moitie), slice(moitie, None)
+    if moitie < 50:
+        choix = juge = slice(None)
     scores = []
     for a in grille_a:
-        melange = melange_geometrique(p_modele, p_marche, a)
-        scores.append({"a": float(a), "log_loss": log_loss(melange, issues)})
+        melange = melange_geometrique(p_modele[choix], p_marche[choix], a)
+        scores.append({"a": float(a), "log_loss": log_loss(melange, issues[choix])})
     tableau = pd.DataFrame(scores).sort_values("log_loss").reset_index(drop=True)
     meilleur_a = float(tableau.iloc[0]["a"])
-    perte_melange = float(tableau.iloc[0]["log_loss"])
+    perte_modele = log_loss(p_modele[juge], issues[juge])
+    perte_marche = log_loss(p_marche[juge], issues[juge])
+    perte_melange = log_loss(
+        melange_geometrique(p_modele[juge], p_marche[juge], meilleur_a), issues[juge])
+    if perte_melange >= perte_marche - 1e-6:
+        # Hors echantillon, le modele n'apporte rien : on suit le marche.
+        meilleur_a, perte_melange = 0.0, perte_marche
 
     verdict = _verdict_melange(perte_modele, perte_marche, perte_melange, meilleur_a)
     if afficher:

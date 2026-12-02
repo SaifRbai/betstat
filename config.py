@@ -346,10 +346,12 @@ PLAFOND_MISE_BANKROLL: Final[float] = 0.02   # 2 % de bankroll, plafond dur
 SEUIL_ESPERANCE_DEFAUT: Final[float] = 0.04  # 4 % d'esperance minimale
 
 # Poids accorde au modele face au marche dans le melange geometrique, quand
-# aucune mesure n'existe encore pour le championnat. Ce n'est qu'un point de
-# depart : `cli.py calibrer` mesure le bon poids par backtest et l'enregistre,
-# et c'est le poids mesure qui prime ensuite.
-POIDS_MELANGE_DEFAUT: Final[float] = 0.3
+# aucune mesure n'existe encore pour le championnat. Mesure hors echantillon
+# sur les 12 ligues calibrees (outils/evaluer_ligues.py) : le melange optimal
+# vaut a = 0 dans la grande majorite des cas, le modele n'ajoutant rien au
+# marche. Sans mesure, on suit donc le marche. `cli.py calibrer` enregistre un
+# poids propre au championnat, qui prime ensuite.
+POIDS_MELANGE_DEFAUT: Final[float] = 0.0
 
 # Le plafond ci-dessus est PAR PARI. En cumulant plusieurs championnats sur une
 # meme journee, on peut engager une part importante de la bankroll sans qu'aucun
