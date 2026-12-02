@@ -248,6 +248,8 @@ def prono_1n2(prediction: dict, dom: str, ext: str,
         "reserves": ligne.reserves,
         "accord_marche": None if p_du_marche is None else abs(p_modele - p_du_marche),
         "couverture": couverture,
+        "probas_finales": finales,
+        "double_chance_finale": dc_finale,
     }
 
 

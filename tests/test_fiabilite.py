@@ -57,3 +57,32 @@ def test_la_double_chance_garde_le_nombre_de_bookmakers_du_1n2() -> None:
     ligne = dc[dc["selection"] == "1N"].iloc[0]
     assert ligne["p_marche"] == pytest.approx(0.8)
     assert ligne["nb_bookmakers"] == 8
+
+
+def _match(dom, ext, finales, cotes, reserves=()):
+    from paris import confiance
+    marche = {("1N2", s): v for s, v in finales.items()}
+    prediction = {"1N2": dict(finales), "double_chance": {}}
+    prono = confiance.prono_1n2(prediction, dom, ext, marche, cotes,
+                                list(reserves), a_melange=0.0)
+    return {"date": "2026-12-03 20:00:00", "dom": dom, "ext": ext,
+            "meilleures_cotes": cotes, "prono_1n2": prono, "statut": "a_venir"}
+
+
+def test_paris_du_jour_un_par_categorie() -> None:
+    import web
+    a = _match("A", "B", {"1": 0.70, "N": 0.18, "2": 0.12}, {"1": 1.35, "N": 5.0, "2": 7.5})
+    c = _match("C", "D", {"1": 0.45, "N": 0.35, "2": 0.20}, {"1": 2.1, "N": 2.8, "2": 4.8})
+    r = _match("E", "F", {"1": 0.90, "N": 0.06, "2": 0.04}, {"1": 1.25, "N": 9, "2": 15},
+               reserves=["peu de donnees"])
+    pronos = [{"dom": "A", "ext": "B", "cote_reelle": True, "sans_reserve": True},
+              {"dom": "G", "ext": "H", "cote_reelle": True, "sans_reserve": True,
+               "probabilite": 0.75}]
+    paris = web._paris_du_jour([("F1", a), ("F1", c), ("F1", r)], pronos, {}, [])
+    assert paris["1n2"]["dom"] == "A" and paris["1n2"]["selection"] == "1"
+    assert paris["1n2"]["probabilite"] == pytest.approx(0.70)
+    # 1N de C.vs D : 0.80, cote 1/(1/2.1+1/2.8) = 1.20 ; 1N de A : 0.88 mais 1.16 < 1.20
+    assert paris["double_chance"]["dom"] == "C"
+    assert paris["double_chance"]["selection"] == "1N"
+    assert paris["double_chance"]["probabilite"] == pytest.approx(0.80)
+    assert paris["melange"]["dom"] == "G"          # jamais un match deja retenu
