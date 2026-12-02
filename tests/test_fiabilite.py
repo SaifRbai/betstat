@@ -86,3 +86,13 @@ def test_paris_du_jour_un_par_categorie() -> None:
     assert paris["double_chance"]["selection"] == "1N"
     assert paris["double_chance"]["probabilite"] == pytest.approx(0.80)
     assert paris["melange"]["dom"] == "G"          # jamais un match deja retenu
+
+
+def test_un_cache_de_cotes_vide_ne_casse_pas_la_page(tmp_path) -> None:
+    from data import cotes
+    vide = tmp_path / "CIT.json"
+    vide.write_text("", encoding="utf-8")
+    assert cotes._lire_cache_cotes(vide) == []
+    cotes._ecrire_cache_cotes(vide, [{"id": 1}])
+    assert cotes._lire_cache_cotes(vide) == [{"id": 1}]
+    assert not (tmp_path / "CIT.json.tmp").exists()
