@@ -114,10 +114,15 @@ def courbe_calibration(probas: np.ndarray, realise: np.ndarray,
 # --------------------------------------------------------------------------
 
 def _cote_disponible(ligne, selection: str) -> float:
-    """Meilleure cote historique disponible pour une selection 1N2."""
+    """Cote MOYENNE du marche pour une selection 1N2.
+
+    La meilleure cote (colonnes _max) est un maximum sur des dizaines de
+    bookmakers, souvent perime ou limite : rejouer a ce prix gonflait le ROI.
+    La moyenne est un prix reellement obtenable. Le _max ne sert qu'a defaut.
+    """
     meilleure = getattr(ligne, f"cote_{selection}_max", np.nan)
     moyenne = getattr(ligne, f"cote_{selection}", np.nan)
-    for valeur in (meilleure, moyenne):
+    for valeur in (moyenne, meilleure):
         if valeur is not None and not pd.isna(valeur) and valeur > 1.0:
             return float(valeur)
     return float("nan")
@@ -142,6 +147,9 @@ def simuler_paris(
     bankroll = bankroll_initiale
     lignes: list[dict] = []
     for i, ligne in enumerate(predictions.itertuples()):
+        # Un seul pari par match : la selection d'esperance maximale. Parier
+        # plusieurs issues d'un meme match, c'est payer la marge deux fois.
+        retenu = None
         for j, selection in enumerate(("1", "N", "2")):
             proba = p_finales[i, j]
             if np.isnan(proba):
@@ -155,6 +163,10 @@ def simuler_paris(
             ecart = abs(proba - p_marche[i, j]) if not np.isnan(p_marche[i, j]) else 0.0
             if ecart > config.SEUIL_DIVERGENCE_ALERTE:
                 continue  # signal d'alerte, pas une opportunite
+            if retenu is None or esperance > retenu[3]:
+                retenu = (selection, proba, cote, esperance)
+        if retenu is not None:
+            selection, proba, cote, esperance = retenu
             if mise_fixe is not None:
                 mise = mise_fixe
             else:
@@ -373,13 +385,19 @@ def backtester(
             "  Il faut au moins deux saisons de donnees pour amorcer le walk-forward."
         )
 
-    p_modele = predictions[["p_modele_1", "p_modele_N", "p_modele_2"]].to_numpy()
-    p_marche = _probabilites_marche(predictions)
-
     calibrage = None
     if a_melange is None:
         calibrage = calibration.calibrer_poids_melange(predictions, afficher=False)
         a_melange = calibrage["a"]
+        # `a` a ete choisi sur la premiere moitie : on ne juge (metriques et
+        # paris) que sur la seconde, sinon le backtest note sa propre copie.
+        avec_cotes = predictions.dropna(subset=["cote_1", "cote_N", "cote_2"])
+        if len(avec_cotes) >= 100:
+            limite = avec_cotes.sort_values("date")["date"].iloc[len(avec_cotes) // 2]
+            predictions = predictions[predictions["date"] >= limite].reset_index(drop=True)
+
+    p_modele = predictions[["p_modele_1", "p_modele_N", "p_modele_2"]].to_numpy()
+    p_marche = _probabilites_marche(predictions)
 
     p_finales = _probabilites_finales(p_modele, p_marche, a_melange)
     issues = predictions["issue"].tolist()
