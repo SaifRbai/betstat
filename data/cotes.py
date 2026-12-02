@@ -13,6 +13,7 @@ pas recuperables retroactivement et sans elles le CLV (T13) est impossible.
 from __future__ import annotations
 
 import json
+import os
 import logging
 import sqlite3
 import time
@@ -167,6 +168,27 @@ def message_quota(etat: dict[str, Any] | None = None) -> str:
 def _chemin_cache(championnat: str) -> Path:
     return config.DOSSIER_CACHE_COTES / f"{championnat.upper()}.json"
 
+
+
+def _lire_cache_cotes(chemin: Path) -> list:
+    """Cotes en cache ; un fichier vide ou tronque vaut « aucune cote ».
+
+    Un processus arrete en pleine ecriture laissait un fichier vide, et une
+    seule coupe sans cotes faisait echouer toute la page du jour.
+    """
+    try:
+        donnees = json.loads(chemin.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        _journal.warning("Cache de cotes illisible, ignore : %s", chemin)
+        return []
+    return donnees if isinstance(donnees, list) else []
+
+
+def _ecrire_cache_cotes(chemin: Path, donnees) -> None:
+    """Ecriture atomique : jamais de fichier a moitie ecrit."""
+    temporaire = chemin.with_suffix(chemin.suffix + ".tmp")
+    temporaire.write_text(json.dumps(donnees), encoding="utf-8")
+    os.replace(temporaire, chemin)
 
 def _cache_frais(chemin: Path) -> bool:
     return chemin.exists() and (time.time() - chemin.stat().st_mtime) < config.TTL_COTES_SECONDES
@@ -398,21 +420,21 @@ def recuperer_brut(championnat: str, forcer: bool = False,
     if not forcer and _cache_frais(chemin):
         _journal.info("Cotes %s reprises du cache (moins de 15 min, 0 requete consommee).",
                       championnat)
-        return json.loads(chemin.read_text(encoding="utf-8")), True
+        return _lire_cache_cotes(chemin), True
 
     if economiser:
         motif = motif_appel_inutile(championnat)
         if motif:
             _journal.info("Cotes %s non payees (%s) : 0 credit.", championnat, motif)
             if chemin.exists():
-                return json.loads(chemin.read_text(encoding="utf-8")), True
+                return _lire_cache_cotes(chemin), True
             return [], True
 
     etat = lire_compteur()
     if credits_consommes(etat) + COUT_CREDITS_PAR_APPEL > config.QUOTA_MENSUEL_ODDS_API:
         if chemin.exists():
             _journal.warning("Quota mensuel atteint : lecture des dernieres cotes en cache.")
-            return json.loads(chemin.read_text(encoding="utf-8")), True
+            return _lire_cache_cotes(chemin), True
         raise QuotaEpuise(
             f"Quota mensuel local atteint ({credits_consommes(etat)} credits sur "
             f"{config.QUOTA_MENSUEL_ODDS_API}) et aucun cache disponible pour ce "
@@ -425,10 +447,10 @@ def recuperer_brut(championnat: str, forcer: bool = False,
     except (requests.RequestException, QuotaEpuise) as erreur:
         if chemin.exists():
             _journal.warning("Appel impossible (%s) : lecture du cache des cotes.", erreur)
-            return json.loads(chemin.read_text(encoding="utf-8")), True
+            return _lire_cache_cotes(chemin), True
         raise
 
-    chemin.write_text(json.dumps(donnees), encoding="utf-8")
+    _ecrire_cache_cotes(chemin, donnees)
     etat = _incrementer_compteur(restant, utilises)
     _journal.info(message_quota(etat))
     return donnees, False
@@ -761,7 +783,7 @@ def lire_cache(championnat: str) -> tuple[pd.DataFrame, float | None]:
     chemin = _chemin_cache(championnat)
     if not chemin.exists():
         return normaliser([], championnat.upper()), None
-    donnees = json.loads(chemin.read_text(encoding="utf-8"))
+    donnees = _lire_cache_cotes(chemin)
     age = time.time() - chemin.stat().st_mtime
     return normaliser(donnees, championnat.upper()), age
 
